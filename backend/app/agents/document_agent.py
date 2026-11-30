@@ -363,6 +363,7 @@ def run(
     *,
     title: Optional[str] = None,
     source: dict[str, Any] | None = None,
+    content_hash: Optional[str] = None,
 ) -> Contract:
     details: dict[str, Any] = dict(source or {})
     extracted: Optional[dict[str, Any]] = None
@@ -395,6 +396,7 @@ def run(
         parties=extracted["parties"],
         currency="INR",
         total_amount=extracted["total_amount"],
+        content_hash=content_hash,
     )
     contract.milestones = [
         Milestone(contract_id=contract.id, status="pending", **ms) for ms in extracted["milestones"]

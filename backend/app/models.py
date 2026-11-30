@@ -54,6 +54,8 @@ class Contract(BaseModel):
     total_amount: float = 0.0
     created_at: datetime = Field(default_factory=utcnow)
     milestones: list[Milestone] = Field(default_factory=list)
+    # Internal: sha256 of the normalised extracted text (duplicate detection). Never serialized to API clients.
+    content_hash: Optional[str] = Field(default=None, exclude=True)
 
 
 class CriterionResult(BaseModel):

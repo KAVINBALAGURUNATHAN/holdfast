@@ -47,6 +47,13 @@ class MemoryStore(Repository):
             c = self._contracts.get(contract_id)
             return self._assemble(c) if c else None
 
+    def find_contract_by_hash(self, content_hash: str) -> Optional[Contract]:
+        with self._lock:
+            matches = [c for c in self._contracts.values() if content_hash and c.content_hash == content_hash]
+            if not matches:
+                return None
+            return self._assemble(min(matches, key=lambda c: c.created_at))
+
     def update_contract(self, contract_id: str, **fields: Any) -> Optional[Contract]:
         with self._lock:
             c = self._contracts.get(contract_id)

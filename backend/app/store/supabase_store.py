@@ -1,11 +1,14 @@
 """Supabase (Postgres) repository. Schema: supabase/schema.sql at repo root."""
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Any, Optional
 
 from app.models import Approval, AuditEvent, Contract, Milestone, Submission, Verdict
 from app.store.base import Repository
+
+log = logging.getLogger("holdfast.store")
 
 
 def _jsonable(fields: dict[str, Any]) -> dict[str, Any]:
@@ -22,6 +25,13 @@ def _jsonable(fields: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _is_missing_hash_column(exc: Exception) -> bool:
+    """True when PostgREST/Postgres says `contracts.content_hash` does not exist (an older database)."""
+    code = str(getattr(exc, "code", "") or "")
+    text = f"{getattr(exc, 'message', '') or ''} {exc}"
+    return code in ("42703", "PGRST204") or ("content_hash" in text and "column" in text.lower())
+
+
 def _milestone_row(m: Milestone) -> dict[str, Any]:
     row = m.model_dump(mode="json")
     row["escrow_authorization_id"] = m.escrow_authorization_id
@@ -35,6 +45,14 @@ class SupabaseStore(Repository):
         from supabase import create_client  # imported lazily so the memory path needs no network libs
 
         self._db = create_client(url, service_key)
+        # Flips to False if the database predates the content_hash column; duplicate detection is then skipped.
+        self._hash_column = True
+
+    def _hash_column_missing(self, exc: Exception) -> None:
+        if self._hash_column:
+            log.warning("contracts.content_hash column is missing (%s); duplicate-contract detection is off. "
+                        "Apply supabase/migrations/2026-12-01_contract_content_hash.sql.", exc)
+        self._hash_column = False
 
     def _t(self, name: str):
         return self._db.table(name)
@@ -46,7 +64,16 @@ class SupabaseStore(Repository):
 
     def create_contract(self, contract: Contract) -> Contract:
         row = contract.model_dump(mode="json", exclude={"milestones"})
-        self._t("contracts").insert(row).execute()
+        if contract.content_hash and self._hash_column:
+            row["content_hash"] = contract.content_hash
+        try:
+            self._t("contracts").insert(row).execute()
+        except Exception as exc:  # noqa: BLE001
+            if "content_hash" not in row or not _is_missing_hash_column(exc):
+                raise
+            self._hash_column_missing(exc)
+            row.pop("content_hash")
+            self._t("contracts").insert(row).execute()
         if contract.milestones:
             self._t("milestones").insert([_milestone_row(m) for m in contract.milestones]).execute()
         return self.get_contract(contract.id)  # type: ignore[return-value]
@@ -67,6 +94,24 @@ class SupabaseStore(Repository):
         if not rows:
             return None
         return Contract(**rows[0], milestones=self._milestones_for(contract_id))
+
+    def find_contract_by_hash(self, content_hash: str) -> Optional[Contract]:
+        if not content_hash or not self._hash_column:
+            return None
+        try:
+            rows = (
+                self._t("contracts").select("*").eq("content_hash", content_hash)
+                .order("created_at").limit(1).execute().data
+            )
+        except Exception as exc:  # noqa: BLE001 - never block an upload because the lookup failed
+            if _is_missing_hash_column(exc):
+                self._hash_column_missing(exc)
+            else:
+                log.warning("Duplicate-contract lookup failed (%s); skipping the check.", exc)
+            return None
+        if not rows:
+            return None
+        return Contract(**rows[0], milestones=self._milestones_for(rows[0]["id"]))
 
     def update_contract(self, contract_id: str, **fields: Any) -> Optional[Contract]:
         self._t("contracts").update(_jsonable(fields)).eq("id", contract_id).execute()

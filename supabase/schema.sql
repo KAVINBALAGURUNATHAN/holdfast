@@ -72,7 +72,12 @@ create table if not exists audit_events (
     created_at    timestamptz not null default now()
 );
 
+-- Duplicate-contract detection (migrations/2026-12-01_contract_content_hash.sql). Not unique on purpose:
+-- a user may upload the same contract again after the duplicate warning.
+alter table contracts add column if not exists content_hash text;  -- internal; never returned by the API
+
 create index if not exists idx_contracts_created_at   on contracts (created_at desc);
+create index if not exists idx_contracts_content_hash on contracts (content_hash);
 create index if not exists idx_milestones_contract    on milestones (contract_id, seq);
 create index if not exists idx_submissions_milestone  on submissions (milestone_id, created_at desc);
 create index if not exists idx_approvals_status       on approvals (status, created_at desc);

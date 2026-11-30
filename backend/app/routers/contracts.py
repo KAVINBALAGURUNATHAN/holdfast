@@ -8,6 +8,8 @@ from app.agents import document_agent
 from app.config import MAX_UPLOAD_BYTES
 from app.deps import AppContext, get_ctx
 from app.models import AuditEvent, Contract
+from app.services import audit
+from app.services.fingerprint import content_hash
 from app.services.ocr import OCRUnavailableError, UploadError
 
 router = APIRouter(prefix="/api/contracts", tags=["contracts"])
@@ -20,10 +22,29 @@ def read_upload(file: UploadFile) -> bytes:
     return data
 
 
+def _uploaded_on(contract: Contract) -> str:
+    d = contract.created_at
+    return f"{d.day} {d:%b %Y}"
+
+
+def _duplicate_error(existing: Contract) -> HTTPException:
+    return HTTPException(409, {
+        "code": "duplicate_contract",
+        "message": f"This contract was already uploaded on {_uploaded_on(existing)}.",
+        "existing": {
+            "id": existing.id,
+            "title": existing.title,
+            "status": existing.status,
+            "created_at": existing.created_at.isoformat(),
+        },
+    })
+
+
 @router.post("/upload", response_model=Contract)
 def upload_contract(
     file: UploadFile = File(...),
     title: Optional[str] = Form(None),
+    allow_duplicate: bool = Form(False),
     ctx: AppContext = Depends(get_ctx),
 ) -> Contract:
     data = read_upload(file)
@@ -36,13 +57,32 @@ def upload_contract(
         raise HTTPException(422, str(exc)) from exc
     if not result.text.strip():
         raise HTTPException(422, "No text could be extracted from the uploaded file.")
-    return document_agent.run(
+
+    # Duplicate check runs before the document agent, so a re-upload costs no extraction (Gemini) call.
+    fingerprint = content_hash(result.text)
+    existing = ctx.store.find_contract_by_hash(fingerprint)
+    if existing and not allow_duplicate:
+        raise _duplicate_error(existing)
+
+    contract = document_agent.run(
         ctx,
         result.text,
         title=(title or "").strip() or None,
         source={"source_file": filename, "ocr_method": result.method, "ocr_warnings": result.warnings,
                 "text_chars": len(result.text)},
+        content_hash=fingerprint,
     )
+    if existing:
+        audit.record(
+            ctx.store, contract_id=contract.id, actor="human:Uploader", action="contract.uploaded_as_duplicate",
+            details={
+                "duplicate_of": existing.id,
+                "duplicate_of_title": existing.title,
+                "duplicate_of_created_at": existing.created_at.isoformat(),
+                "note": "Uploaded intentionally after the duplicate-contract warning.",
+            },
+        )
+    return contract
 
 
 @router.get("", response_model=list[Contract])

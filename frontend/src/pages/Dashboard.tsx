@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent, type RefObject } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { api, formatDate, type Contract, type MilestoneStatus } from "../api";
+import { api, ApiError, formatDate, type Contract, type DuplicateContractRef, type MilestoneStatus } from "../api";
 import { useAsync } from "../hooks";
 import {
   ContractStatusBadge,
@@ -30,38 +30,86 @@ type BusyKind = "upload" | null;
 function useContractCreator(onCreated: (c: Contract) => void) {
   const [busy, setBusy] = useState<BusyKind>(null);
   const [error, setError] = useState<string | null>(null);
+  const [duplicate, setDuplicate] = useState<DuplicateContractRef | null>(null);
 
-  const run = async (kind: "upload", file: File | null, title: string) => {
+  const run = async (kind: "upload", file: File | null, title: string, allowDuplicate = false) => {
     setBusy(kind);
     setError(null);
     try {
       if (!file) return;
-      const c = await api.uploadContract(file, title);
+      const c = await api.uploadContract(file, title, allowDuplicate);
+      setDuplicate(null);
       onCreated(c);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const existing = e instanceof ApiError && e.code === "duplicate_contract" ? e.data.existing : null;
+      if (existing && typeof existing === "object" && typeof (existing as DuplicateContractRef).id === "string") {
+        setDuplicate(existing as DuplicateContractRef);
+      } else {
+        setDuplicate(null);
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setBusy(null);
     }
   };
 
-  return { busy, error, run };
+  return { busy, error, duplicate, clearDuplicate: () => setDuplicate(null), run };
 }
 
 // ---------- Upload card ----------
 
+/** Calm notice when the same contract text was uploaded before (409 duplicate_contract). */
+function DuplicateNotice({
+  existing,
+  busy,
+  onUploadAnyway,
+}: {
+  existing: DuplicateContractRef;
+  busy: boolean;
+  onUploadAnyway: () => void;
+}) {
+  return (
+    <div role="status" className="rounded-xl border border-gold-100 bg-gold-50 p-4 text-sm text-gold-700">
+      <p className="font-medium">This contract was already uploaded on{" "}
+        <span className="whitespace-nowrap">{formatDate(existing.created_at)}</span>.
+      </p>
+      <p className="mt-1 leading-relaxed">
+        It matches <span className="font-medium">{existing.title || "an existing contract"}</span>. Uploading it again
+        creates a separate contract whose milestones could be funded a second time.
+      </p>
+      <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+        <Link to={`/contracts/${existing.id}`} className="btn-secondary btn-sm justify-center">
+          Open existing contract
+        </Link>
+        <button type="button" className="btn-ghost btn-sm justify-center" disabled={busy} onClick={onUploadAnyway}>
+          {busy ? <Spinner className="h-3 w-3" /> : null}
+          Upload anyway
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function UploadPanel({
   busy,
   error,
+  duplicate,
   inputRef,
   onUpload,
+  onFileChange,
 }: {
   busy: BusyKind;
   error: string | null;
+  duplicate: DuplicateContractRef | null;
   inputRef: RefObject<HTMLInputElement>;
-  onUpload: (file: File, title: string) => void;
+  onUpload: (file: File, title: string, allowDuplicate?: boolean) => void;
+  onFileChange: () => void;
 }) {
-  const [file, setFile] = useState<File | null>(null);
+  const [file, setFileState] = useState<File | null>(null);
+  const setFile = (f: File | null) => {
+    setFileState(f);
+    onFileChange();
+  };
   const [title, setTitle] = useState("");
   const [dragOver, setDragOver] = useState(false);
 
@@ -178,6 +226,12 @@ function UploadPanel({
           Funds are only released milestone by milestone, after review.
         </p>
       </form>
+
+      {duplicate && file && (
+        <div className="px-5 pb-5 sm:px-6 sm:pb-6">
+          <DuplicateNotice existing={duplicate} busy={busy !== null} onUploadAnyway={() => onUpload(file, title, true)} />
+        </div>
+      )}
 
       {error && (
         <div className="px-5 pb-5 sm:px-6 sm:pb-6">
@@ -373,8 +427,10 @@ export default function Dashboard() {
       <UploadPanel
         busy={creator.busy}
         error={creator.error}
+        duplicate={creator.duplicate}
         inputRef={fileInputRef}
-        onUpload={(file, title) => void creator.run("upload", file, title)}
+        onUpload={(file, title, allowDuplicate) => void creator.run("upload", file, title, allowDuplicate)}
+        onFileChange={creator.clearDuplicate}
       />
 
       <section aria-labelledby="all-contracts-heading">

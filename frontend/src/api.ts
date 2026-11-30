@@ -110,6 +110,14 @@ export interface Health {
   ocr: boolean;
 }
 
+/** The earlier contract a duplicate upload matched (409 duplicate_contract → `data.existing`). */
+export interface DuplicateContractRef {
+  id: string;
+  title: string;
+  status: ContractStatus;
+  created_at: string;
+}
+
 export interface FundResponse {
   milestone: Milestone;
   order_id: string;
@@ -204,10 +212,15 @@ export const api = {
 
   listContracts: () => request<Contract[]>("/api/contracts"),
   getContract: (id: string) => request<Contract>(`/api/contracts/${encodeURIComponent(id)}`),
-  uploadContract: (file: File, title?: string) => {
+  /**
+   * Rejects with ApiError code "duplicate_contract" (409, `data.existing` = DuplicateContractRef) when the same
+   * contract text was uploaded before. Pass `allowDuplicate` to create it anyway.
+   */
+  uploadContract: (file: File, title?: string, allowDuplicate = false) => {
     const fd = new FormData();
     fd.append("file", file);
     if (title && title.trim()) fd.append("title", title.trim());
+    if (allowDuplicate) fd.append("allow_duplicate", "true");
     return request<Contract>("/api/contracts/upload", { method: "POST", body: fd });
   },
   seedDemo: () => request<Contract>("/api/demo/seed", { method: "POST" }),

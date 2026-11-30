@@ -24,6 +24,14 @@ class Repository(ABC):
     @abstractmethod
     def update_contract(self, contract_id: str, **fields: Any) -> Optional[Contract]: ...
 
+    def find_contract_by_hash(self, content_hash: str) -> Optional[Contract]:
+        """Earliest contract whose `content_hash` matches, or None.
+
+        Returns None (never raises) when the store cannot look hashes up, e.g. an older database without the
+        `content_hash` column; duplicate detection is then skipped rather than blocking uploads.
+        """
+        return None
+
     # Milestones
     @abstractmethod
     def get_milestone(self, milestone_id: str) -> Optional[Milestone]: ...
