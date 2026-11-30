@@ -1,4 +1,4 @@
-import type { Verdict } from "../api";
+import type { EvidenceType, Verdict } from "../api";
 import { formatDateTime } from "../api";
 import { ConfidenceBar, DecisionBadge, IconCheck, IconScale, IconShield, IconX } from "./ui";
 
@@ -64,6 +64,9 @@ export default function VerdictCard({ verdict }: { verdict: Verdict }) {
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="break-words text-sm font-medium text-ink-900">{r.criterion}</p>
+                    {r.evidence_type && (
+                      <p className="mt-0.5 text-xs text-ink-500">Proof: {EVIDENCE_LABEL[r.evidence_type] ?? r.evidence_type}</p>
+                    )}
                     {r.evidence ? (
                       <blockquote className="mt-1.5 break-words border-l-2 border-ink-300 pl-3 text-sm italic leading-relaxed text-ink-600">
                         {quoteEvidence(r.evidence)}
@@ -83,6 +86,15 @@ export default function VerdictCard({ verdict }: { verdict: Verdict }) {
     </section>
   );
 }
+
+const EVIDENCE_LABEL: Record<EvidenceType, string> = {
+  artifact: "attached file",
+  log_or_output: "log or tool output",
+  link: "link",
+  specific_detail: "specific, checkable detail",
+  assertion_only: "claim only, nothing to check",
+  none: "none found",
+};
 
 /** Wrap evidence in quotes unless the agent already quoted it (the heuristic engine does). */
 function quoteEvidence(evidence: string): string {

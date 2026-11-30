@@ -43,8 +43,8 @@ Indian freelancers and MSMEs lose time and money on disputes over unpaid invoice
 1. **Upload a contract** or click **Load sample contract**.
 2. Review the **extracted milestones**: amount, due date and acceptance criteria.
 3. **Fund** a milestone through PayPal Sandbox escrow.
-4. **Submit a deliverable** (notes and an optional file).
-5. Read the **AI verdict**: per-criterion met or not met, with evidence.
+4. **Submit a deliverable** with evidence: a file, or a link / proof per acceptance criterion. Submissions with no evidence at all are refused (UI and API).
+5. Read the **AI verdict**: per-criterion met or not met, with the quoted evidence and its type. A bare claim ("done", "fully secure") never counts as met, so it can never be approved.
 6. **Approve or deny** the payment agent's proposal in the Approvals inbox.
 7. Check the **audit trail**.
 
@@ -131,7 +131,8 @@ There is an offline, reproducible evaluation in [`backend/eval/`](backend/eval/)
 
 - **Gemini latency:** median 1.8 s per call, p95 2.9 s (N=41).
 - **Rate limits:** without client-side pacing, 10 of 41 calls hit HTTP 429 and fell back to the heuristic.
-- **Referee decision misses (6 of 17):** 3 sent fully evidenced work to human review, 2 rejected where review was expected, and 1 approved a milestone whose "no vulnerabilities" criterion was only claimed, never shown.
+- **Referee hardening (evidence rule + evidence-required submissions), on a separate held-out set written before the change** (33 pairs / 15 decisions): Gemini criterion agreement went from 30/33 to 31/33, and bare claims wrongly marked met went from 1/10 to 0/10. Unsafe approvals were 0/12 before and after, and decision accuracy went from 11/15 to 15/15 (mostly reject → needs_review). Over-caution on fully evidenced work is unchanged at 2/17. Details and caveats are in [RESULTS.md](backend/eval/RESULTS.md#referee-hardening-2026-12-01). The table above is the original pre-hardening run.
+- **Referee decision misses (6 of 17, pre-hardening):** 3 sent fully evidenced work to human review, 2 rejected where review was expected, and 1 approved a milestone whose "no vulnerabilities" criterion was only claimed, never shown.
 
 Reproduce from `backend/`: `.venv\Scripts\python -m eval.run_eval --pace-s 8`
 

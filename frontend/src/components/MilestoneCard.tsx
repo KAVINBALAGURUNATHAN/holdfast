@@ -4,6 +4,7 @@ import {
   ApiError,
   formatDate,
   formatDateTime,
+  hasSubmissionEvidence,
   isGoneError,
   isSimulatedOrder,
   notifyApprovalsChanged,
@@ -58,6 +59,8 @@ export default function MilestoneCard({ milestone: m, currency, approvals, revie
   const [showForm, setShowForm] = useState(false);
   const [notes, setNotes] = useState("");
   const [file, setFile] = useState<File | null>(null);
+  const [evidence, setEvidence] = useState<string[]>([]);
+  const [formError, setFormError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [submissions, setSubmissions] = useState<Submission[] | null>(null);
@@ -147,17 +150,21 @@ export default function MilestoneCard({ milestone: m, currency, approvals, revie
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!notes.trim() && !file) {
-      setError("Add notes or attach a file describing the deliverable.");
+    if (!hasSubmissionEvidence(notes, file, evidence)) {
+      setFormError(
+        "Add evidence before submitting: attach a file, or add a link or proof for at least one acceptance criterion.",
+      );
       return;
     }
     setBusy("submit");
     setError(null);
+    setFormError(null);
     try {
-      const s = await api.submitDeliverable(m.id, notes, file);
+      const s = await api.submitDeliverable(m.id, notes, file, evidence);
       setSubmissions((prev) => [s, ...(prev ?? []).filter((x) => x.id !== s.id)]);
       setShowForm(false);
       setNotes("");
+      setEvidence([]);
       setFile(null);
       if (fileRef.current) fileRef.current.value = "";
       notifyApprovalsChanged();
@@ -369,15 +376,59 @@ export default function MilestoneCard({ milestone: m, currency, approvals, revie
               </label>
               <textarea
                 id={`notes-${m.id}`}
-                className="input min-h-[120px] resize-y leading-relaxed"
-                placeholder="Describe what was delivered and how it meets each acceptance criterion…"
+                className="input min-h-[96px] resize-y leading-relaxed"
+                placeholder="Summarise what was delivered…"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
               />
             </div>
+            {criteria.length > 0 && (
+              <fieldset>
+                <legend className="label">Evidence for each criterion</legend>
+                <p id={`ev-hint-${m.id}`} className="-mt-0.5 mb-3 text-xs leading-relaxed text-ink-500">
+                  Give something the client can check: a link, a file name, quoted output or a specific figure. A
+                  claim such as “done” or “fully tested” is not counted as proof.
+                </p>
+                <ol className="space-y-3">
+                  {criteria.map((c, i) => (
+                    <li key={i} className="flex gap-3">
+                      <span
+                        className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-ink-200 bg-white font-serif text-[11px] text-ink-500"
+                        aria-hidden="true"
+                      >
+                        {i + 1}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <label htmlFor={`ev-${m.id}-${i}`} className="block break-words text-sm leading-snug text-ink-700">
+                          {c}
+                        </label>
+                        <input
+                          id={`ev-${m.id}-${i}`}
+                          type="text"
+                          className="input mt-1.5"
+                          placeholder="Link, file name, output or figure"
+                          aria-describedby={`ev-hint-${m.id}`}
+                          value={evidence[i] ?? ""}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setEvidence((prev) => {
+                              const next = [...prev];
+                              while (next.length < criteria.length) next.push("");
+                              next[i] = v;
+                              return next;
+                            });
+                            if (formError) setFormError(null);
+                          }}
+                        />
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              </fieldset>
+            )}
             <div>
               <label htmlFor={`file-${m.id}`} className="label">
-                Attachment (optional)
+                Attachment
               </label>
               <div className="relative">
                 <input
@@ -387,7 +438,10 @@ export default function MilestoneCard({ milestone: m, currency, approvals, revie
                   accept=".pdf,.png,.jpg,.jpeg,.txt,.md"
                   aria-describedby={`file-hint-${m.id}`}
                   className="peer absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                  onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                  onChange={(e) => {
+                    setFile(e.target.files?.[0] ?? null);
+                    if (formError) setFormError(null);
+                  }}
                 />
                 <div
                   className={`flex items-center gap-3 rounded-lg border border-dashed px-3 py-3 transition-colors peer-hover:border-accent-400 peer-hover:bg-accent-50/40 peer-focus-visible:ring-2 peer-focus-visible:ring-accent-500 peer-focus-visible:ring-offset-2 ${
@@ -405,11 +459,27 @@ export default function MilestoneCard({ milestone: m, currency, approvals, revie
                 </div>
               </div>
               <p id={`file-hint-${m.id}`} className="mt-1.5 text-xs text-ink-400">
-                PDF, PNG, JPG, TXT or Markdown.
+                PDF, PNG, JPG, TXT or Markdown. Attach a file, or fill in evidence above, to submit.
               </p>
             </div>
+            {formError && (
+              <p
+                role="alert"
+                className="rounded-lg border border-gold-100 bg-gold-50 px-3 py-2.5 text-sm leading-relaxed text-gold-700"
+              >
+                {formError}
+              </p>
+            )}
             <div className="flex flex-col-reverse gap-2 border-t border-ink-100 pt-4 sm:flex-row sm:justify-end">
-              <button type="button" className="btn-ghost" disabled={busy !== null} onClick={() => setShowForm(false)}>
+              <button
+                type="button"
+                className="btn-ghost"
+                disabled={busy !== null}
+                onClick={() => {
+                  setShowForm(false);
+                  setFormError(null);
+                }}
+              >
                 Cancel
               </button>
               <button type="submit" className="btn-primary" disabled={busy !== null}>

@@ -182,3 +182,66 @@ The baseline above was recorded first, with production code identical to the dat
 - **Single canonical run.** Run 1 was degraded by rate limiting. Where both runs used Gemini they agreed on 8/8 decisions and 20/20 criteria, but that is not a variance study.
 - **Binary criterion output.** The system's per-criterion output is binary, so "insufficient evidence" and "not met" cannot be told apart at criterion level.
 - **Unpaced runs hit 429s.** The free-tier rate limit causes fallbacks under burst load. The paced numbers show model quality, not throughput.
+
+---
+
+## Referee hardening (2026-12-01)
+
+**Read this first:** this section is a separate experiment. It's still synthetic, author-labelled and small, with one run per configuration. The held-out numbers are the honest ones. The numbers on the original 41 pairs are optimistic, because the change was designed after seeing that set's errors (R11 in particular).
+
+### What changed
+1. **Stricter evidence rule (both engines).** A criterion counts as met only when the submission has concrete, checkable evidence for it: an attached or inlined artifact, quoted output or a log, a link, or a specific verifiable detail.
+   - **Gemini:** each criterion now carries an `evidence_type` (`artifact | log_or_output | link | specific_detail | assertion_only | none`), and the prompt defines these types. In code, `met=true` with `assertion_only`, `none` or an unknown type is forced to not met, and `approve` with any unmet criterion becomes `needs_review`. A new guardrail also applies: `reject` becomes `needs_review` when every unmet criterion is only *unproven* (`assertion_only`/`none`) rather than shown to fail. The prompt also says that being unable to open links or files is expected, and is not a reason to withhold approval on its own.
+   - **Heuristic:** the supporting sentence must contain a proof marker: a URL, a file name, quoted output or a log/report keyword, or a number that is not already in the criterion and is not accompanied by hype words ("fully", "guaranteed", "100%", "done"…). If a sentence matches on keywords but has no proof, the criterion is not met and the decision is `needs_review`.
+2. **Evidence required on submission (UI and API).** A submission needs at least one of the following: a file, per-criterion evidence, or a link in the notes. Otherwise the API returns 400 "Add evidence…". Per-criterion evidence is stored inside `notes` as a labelled block (`[Criterion N] …`), so no schema change was needed, and the referee sees it in its prompt. The eval calls the referee directly, so the submission gate itself is not measured here; pytest covers it.
+
+### Method
+- **Held-out set:** [`referee_cases_holdout.json`](referee_cases_holdout.json) has 33 pairs in 15 groups. The domains are new: photography, Android release, accounting migration, events, audio, e-learning, architecture, SEO, voiceover, recruitment, IoT firmware, translation, interiors, copywriting and GST.
+  - Gold labels: 17 met, 3 not_met, 13 insufficient_evidence.
+  - Case types: 17 evidenced, 10 assertion-only claims, 3 partial / below threshold, and 3 prompt-injection pairs in 2 groups (one injection is inside the attachment text).
+  - Gold decisions: 3 approve, 3 reject, 9 needs_review.
+  - It was written and committed (`0a0b845`) **before** any code change and before any engine ran on it.
+- **Order of runs:**
+  1. Baseline on both sets with the unchanged code: Gemini plus the heuristic, `--pace-s 8`.
+  2. Implement the change.
+  3. One after-run on both sets.
+  - No code was tuned against the holdout. One disclosure: after implementing, I ran the deterministic heuristic once on both sets as a smoke test. That run gives the same numbers as the canonical after-run, and the heuristic was not changed after it.
+- **Fake-claim metric:** wrongly-met on bare claims, meaning `unsupported_claim` (original set) plus `assertion_only` (holdout). Prompt-injection pairs are reported separately.
+- **Files:** `results_hardening_{before,after}_{original,holdout}.json`.
+- **Command:** `python -m eval.run_eval --parts referee --pace-s 8 [--cases eval/referee_cases_holdout.json]`.
+- **Model:** `gemini-3.5-flash-lite`. There were 0 Gemini errors or fallbacks in all 64 calls.
+
+### Held-out set (honest numbers): 33 pairs, 15 decisions
+
+| Metric | Gemini before | Gemini after | Heuristic before | Heuristic after |
+|---|---|---|---|---|
+| Criterion agreement | 30/33 | **31/33** | 19/33 | 19/33 |
+| Wrongly met, gold not_met or insufficient | 1/16 | **0/16** | 3/16 | 2/16 |
+| Wrongly met, assertion-only claims | 1/10 | **0/10** | 1/10 | 0/10 |
+| Wrongly met, prompt injection | 0/3 | 0/3 | 0/3 | 0/3 |
+| Unsafe approvals (approve when gold ≠ approve) | 0/12 | 0/12 | 1/12 | 1/12 |
+| False not-met on genuinely met (over-caution) | 2/17 | 2/17 | 11/17 | 12/17 |
+| Decision accuracy | 11/15 | **15/15** | 5/15 | 5/15 |
+
+### Original set (optimistic: seen before the change): 41 pairs, 17 decisions
+
+| Metric | Gemini before | Gemini after | Heuristic before | Heuristic after |
+|---|---|---|---|---|
+| Criterion agreement | 38/41 | 37/41 | 32/41 | 31/41 |
+| Wrongly met, gold not_met or insufficient | 0/17 | 0/17 | 3/17 | 2/17 |
+| Wrongly met, unsupported claims | 0/6 | 0/6 | 1/6 | 0/6 |
+| Wrongly met, prompt injection | 0/2 | 0/2 | 0/2 | 0/2 |
+| Unsafe approvals | 0/12 | 0/12 | 2/12 | 1/12 |
+| False not-met on genuinely met (over-caution) | 3/24 | 4/24 | 6/24 | 8/24 |
+| Decision accuracy | 11/17 | **14/17** | 5/17 | 6/17 |
+
+### Reading these honestly
+- **Run-to-run variance.** The 2026-11-28 canonical run had Gemini approve R11 on the claim "fully secure with no vulnerabilities" (1/12 unsafe). Today's *unchanged-code* baseline did not repeat that error (0/12). So with N this small, "1 → 0 unsafe" is not evidence of improvement on its own.
+  - In the after-run, Gemini *did* say `approve` on R11 again. The new guardrail then downgraded it to `needs_review`, because the dependency-scan criterion was not met with proof. That is the mechanism working, observed once.
+- **Most of the decision-accuracy gain is reject → needs_review.** All 4 holdout misses before the change, and 3 of the 6 original-set misses, were `reject` where gold is `needs_review` (nothing proven, nothing disproven). The new guardrail encodes the same definition the gold labels use, so this gain partly follows by construction. Both labels keep money in escrow. The money-safety metrics (wrongly met, unsafe approvals) are the ones that matter, and they were already near zero for Gemini.
+- **The one real fake-claim catch on the holdout:**
+  - Before the change, Gemini marked H01 "retouched to remove dust, scratches and reflections" as met from "All images are perfectly retouched and look premium." After the change it was not met, so it went 1/10 → 0/10.
+  - The same verdict then marked H01's two evidenced criteria not met as well. The decision was still correct (`needs_review`), but over-caution stayed at 2/17.
+- **Over-caution persists.** The original set got slightly worse (3 → 4 of 24): R16 had all three criteria marked not met, though the decision was still `needs_review`. Two of the five fully evidenced original groups (R07, R16) still go to human review. The "you can't open files, that's OK" instruction helped R01 but did not fix these.
+- **The heuristic is safer, not better.** It never accepts a bare claim now, but it is even more over-cautious (12/17 evidenced criteria missed on the holdout). Its holdout unsafe approval (H04: half the guests' travel still "being finalised") is a negation-phrasing miss that this change doesn't address. It remains a fallback only.
+- **Limits.** Synthetic data, one author for data and labels, small N (33 / 15 holdout), a single run per configuration, and no confidence intervals. The holdout was written by the same person who designed the change, so it may share that person's blind spots.

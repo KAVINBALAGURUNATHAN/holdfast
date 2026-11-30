@@ -60,6 +60,9 @@ class CriterionResult(BaseModel):
     criterion: str
     met: bool
     evidence: str
+    # artifact | log_or_output | link | specific_detail | assertion_only | none.
+    # Optional so verdicts stored before this field existed still load (criteria_results is jsonb).
+    evidence_type: Optional[str] = None
 
 
 class Verdict(BaseModel):

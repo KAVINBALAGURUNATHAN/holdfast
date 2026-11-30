@@ -1,5 +1,5 @@
 """End-to-end flow with all fallbacks: seed -> fund -> submit -> approval -> decide -> audit."""
-from tests.conftest import GOOD_M1_NOTES, VAGUE_M2_NOTES, fund
+from tests.conftest import GOOD_M1_NOTES, VAGUE_EVIDENCE, VAGUE_M2_NOTES, fund
 
 CONTRACT_KEYS = {"id", "title", "status", "raw_text", "parties", "currency", "total_amount", "created_at", "milestones"}
 MILESTONE_KEYS = {"id", "contract_id", "seq", "title", "description", "acceptance_criteria", "amount", "due_date",
@@ -126,7 +126,7 @@ def test_full_flow_release(client, seeded):
 def test_vague_submission_is_held(client, seeded):
     m2 = seeded["milestones"][1]
     fund(client, m2["id"])
-    r = client.post(f"/api/milestones/{m2['id']}/submit", data={"notes": VAGUE_M2_NOTES})
+    r = client.post(f"/api/milestones/{m2['id']}/submit", data={"notes": VAGUE_M2_NOTES, "evidence": VAGUE_EVIDENCE})
     assert r.status_code == 200
     v = r.json()["verdict"]
     assert v["decision"] in ("reject", "needs_review")
@@ -159,7 +159,7 @@ def test_denied_approval_moves_no_money(client, ctx, seeded, monkeypatch):
 def test_resubmission_supersedes_pending_approval(client, seeded):
     m1 = seeded["milestones"][0]
     fund(client, m1["id"])
-    client.post(f"/api/milestones/{m1['id']}/submit", data={"notes": VAGUE_M2_NOTES})
+    client.post(f"/api/milestones/{m1['id']}/submit", data={"notes": VAGUE_M2_NOTES, "evidence": VAGUE_EVIDENCE})
     first = client.get("/api/approvals", params={"status": "pending"}).json()
     client.post(f"/api/milestones/{m1['id']}/submit", data={"notes": GOOD_M1_NOTES})
     pending = client.get("/api/approvals", params={"status": "pending"}).json()

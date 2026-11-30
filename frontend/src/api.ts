@@ -49,10 +49,14 @@ export interface Contract {
   milestones: Milestone[];
 }
 
+export type EvidenceType = "artifact" | "log_or_output" | "link" | "specific_detail" | "assertion_only" | "none";
+
 export interface CriterionResult {
   criterion: string;
   met: boolean;
   evidence: string;
+  /** What kind of proof the referee found. Missing on verdicts issued before this field existed. */
+  evidence_type?: EvidenceType | null;
 }
 
 export interface Verdict {
@@ -212,10 +216,12 @@ export const api = {
   fundMilestone: (id: string) => request<FundResponse>(`/api/milestones/${encodeURIComponent(id)}/fund`, { method: "POST" }),
   captureFunding: (id: string, orderId: string) =>
     request<Milestone>(`/api/milestones/${encodeURIComponent(id)}/capture-funding`, json("POST", { order_id: orderId })),
-  submitDeliverable: (id: string, notes: string, file?: File | null) => {
+  /** `evidence[i]` is the freelancer's proof for acceptance criterion i (link, file name, quoted output…). */
+  submitDeliverable: (id: string, notes: string, file?: File | null, evidence?: string[]) => {
     const fd = new FormData();
     fd.append("notes", notes);
     if (file) fd.append("file", file);
+    if (evidence && evidence.some((e) => e.trim())) fd.append("evidence", JSON.stringify(evidence.map((e) => e.trim())));
     return request<Submission>(`/api/milestones/${encodeURIComponent(id)}/submit`, { method: "POST", body: fd });
   },
   listSubmissions: (id: string) => request<Submission[]>(`/api/milestones/${encodeURIComponent(id)}/submissions`),
@@ -263,4 +269,9 @@ export function formatDateTime(iso: string | null | undefined): string {
 export function isSimulatedOrder(orderId: string | null | undefined, approveUrl?: string): boolean {
   if (orderId && orderId.startsWith("SIM-")) return true;
   return !!approveUrl && !/^https?:\/\//i.test(approveUrl);
+}
+
+/** Mirrors the backend rule: a submission needs a file, per-criterion evidence, or a link in the notes. */
+export function hasSubmissionEvidence(notes: string, file: File | null, evidence: string[]): boolean {
+  return Boolean(file) || evidence.some((e) => e.trim()) || /https?:\/\/\S+/i.test(notes);
 }

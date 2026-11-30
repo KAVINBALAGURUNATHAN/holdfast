@@ -154,8 +154,8 @@ def test_gemini_failure_falls_back_to_heuristic(client, ctx, monkeypatch):
 def test_gemini_referee_guardrail_downgrades_inconsistent_approve():
     g = referee_agent._GVerdict(
         decision="approve", confidence=0.9, reasoning="Looks good.",
-        criteria_results=[referee_agent._GCriterion(criterion="A", met=True, evidence='"a"'),
-                          referee_agent._GCriterion(criterion="B", met=False, evidence="missing")],
+        criteria_results=[referee_agent._GCriterion(criterion="A", evidence_type="link", met=True, evidence='"a"'),
+                          referee_agent._GCriterion(criterion="B", evidence_type="none", met=False, evidence="missing")],
     )
     out = referee_agent._normalize_gemini(g, ["A", "B"])
     assert out["decision"] == "needs_review"
@@ -165,7 +165,7 @@ def test_gemini_referee_guardrail_downgrades_inconsistent_approve():
 
 def test_guardrail_refuses_unapproved_rows(client, ctx, seeded):
     m1 = seeded["milestones"][0]
-    client.post(f"/api/milestones/{m1['id']}/submit", data={"notes": "x y z a b c"})
+    client.post(f"/api/milestones/{m1['id']}/submit", data={"notes": "x y z a b c", "evidence": '["x y z"]'})
     ap = ctx.store.list_approvals(status="pending")[0]
     with pytest.raises(GuardrailViolation):
         payment_agent._assert_approved(ctx, ap.id)

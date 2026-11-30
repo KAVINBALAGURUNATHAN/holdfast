@@ -56,18 +56,25 @@ def seeded(client):
     return resp.json()
 
 
+# Every criterion has checkable proof (link, file name, specific detail), as the evidence rule requires.
 GOOD_M1_NOTES = (
     "Shared the Figma prototype link covering the home page, product listing page, product detail page, "
     "cart page and checkout pages: https://figma.com/proto/sharma-organics. "
-    "All designs are responsive, with separate mobile and desktop layouts for every page. "
-    "Brand colours and the logo from the brand guide are applied consistently across all screens. "
-    "Feedback from the first review round has been incorporated (header spacing and CTA colour)."
+    "All designs are responsive, with separate mobile (375 px) and desktop (1440 px) layouts for every page, "
+    "listed frame by frame in layouts.pdf. "
+    "Brand colours (#2E7D32 green, #F9A825 saffron) and the logo from the brand guide are applied consistently "
+    "across all screens. "
+    "Feedback from the first review round has been incorporated (header spacing and CTA colour), "
+    "see feedback_round1.pdf."
 )
 
 VAGUE_M2_NOTES = (
     "Work is mostly done, will share more details soon. Some features are still pending on staging, "
     "please check later and let me know what you think about it."
 )
+# Per-criterion "evidence" that passes the submission gate but proves nothing.
+VAGUE_EVIDENCE = '["Mostly done, will share the staging link soon"]'
+
 
 
 def fund(client, milestone_id):

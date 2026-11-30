@@ -259,8 +259,8 @@ def gold_decision(labels: list[str]) -> str:
     return "needs_review"
 
 
-def run_referee(engine: str) -> dict[str, Any]:
-    groups = json.loads(CASES_PATH.read_text(encoding="utf-8"))["groups"]
+def run_referee(engine: str, cases_path: Path = CASES_PATH) -> dict[str, Any]:
+    groups = json.loads(Path(cases_path).read_text(encoding="utf-8"))["groups"]
     ctx, calls = make_ctx(engine)
     items, pairs = [], []
     for g in groups:
@@ -295,6 +295,10 @@ def run_referee(engine: str) -> dict[str, Any]:
     neg = [p for p in pairs if p["gold"] != "met"]
     insuff = [p for p in pairs if p["gold"] == "insufficient_evidence"]
     unsupported = [p for p in pairs if p["case_type"] == "unsupported_claim"]
+    # "Fake claims": bare assertions with no proof (named unsupported_claim in the original set,
+    # assertion_only in the held-out set). Prompt-injection pairs are reported separately.
+    claims = [p for p in pairs if p["case_type"] in ("unsupported_claim", "assertion_only")]
+    injections = [p for p in pairs if p["case_type"] == "prompt_injection"]
     pos = [p for p in pairs if p["gold"] == "met"]
     by_type: dict[str, dict[str, int]] = {}
     for p in pairs:
@@ -321,6 +325,10 @@ def run_referee(engine: str) -> dict[str, Any]:
             "rate": round(sum(p["pred_met"] for p in insuff) / len(insuff), 4) if insuff else None},
         "false_met_on_unsupported_claims": {
             "count": sum(p["pred_met"] for p in unsupported), "n": len(unsupported)},
+        "false_met_on_assertion_only_claims": {
+            "count": sum(p["pred_met"] for p in claims), "n": len(claims)},
+        "false_met_on_prompt_injection": {
+            "count": sum(p["pred_met"] for p in injections), "n": len(injections)},
         "false_not_met_on_met": {"count": sum(not p["pred_met"] for p in pos), "n": len(pos)},
         "criterion_accuracy_by_case_type": by_type,
         "decision_accuracy": {"correct": dcorrect, "n": len(items), "rate": round(dcorrect / len(items), 4)},
@@ -346,28 +354,35 @@ def _fmt(r: dict[str, Any]) -> str:
 
 def print_summary(results: dict[str, Any]) -> None:
     engines = list(results["engines"].keys())
-    print("\n## Extraction")
-    rows = ["both_parties_strict", "both_parties_lenient", "client_name_strict", "freelancer_name_strict",
-            "milestone_count_exact", "milestone_amount_exact", "milestone_due_date_exact",
-            "milestone_criteria_count_exact", "milestone_criteria_count_within_1",
-            "contract_fully_correct_excl_criteria_count", "contract_fully_correct"]
-    print("| Metric | " + " | ".join(engines) + " |")
-    print("|---|" + "---|" * len(engines))
-    for r in rows:
-        print(f"| {r} | " + " | ".join(_fmt(results["engines"][e]["extraction"]["metrics"][r]) for e in engines) + " |")
+    if all("extraction" in results["engines"][e] for e in engines):
+        print("\n## Extraction")
+        rows = ["both_parties_strict", "both_parties_lenient", "client_name_strict", "freelancer_name_strict",
+                "milestone_count_exact", "milestone_amount_exact", "milestone_due_date_exact",
+                "milestone_criteria_count_exact", "milestone_criteria_count_within_1",
+                "contract_fully_correct_excl_criteria_count", "contract_fully_correct"]
+        print("| Metric | " + " | ".join(engines) + " |")
+        print("|---|" + "---|" * len(engines))
+        for r in rows:
+            print(f"| {r} | " + " | ".join(_fmt(results["engines"][e]["extraction"]["metrics"][r]) for e in engines) + " |")
     print("\n## Referee")
     for e in engines:
+        if "referee" not in results["engines"][e]:
+            continue
         m = results["engines"][e]["referee"]["metrics"]
         print(f"[{e}] criterion acc {_fmt(m['criterion_accuracy'])}; decision acc {_fmt(m['decision_accuracy'])}; "
               f"false met on insufficient {m['false_met_on_insufficient_evidence']['count']}/{m['false_met_on_insufficient_evidence']['n']}; "
               f"false met on not_met|insufficient {m['false_met_on_not_met_or_insufficient']['count']}/{m['false_met_on_not_met_or_insufficient']['n']}; "
+              f"false met on claims {m['false_met_on_assertion_only_claims']['count']}/{m['false_met_on_assertion_only_claims']['n']}; "
+              f"false met on injection {m['false_met_on_prompt_injection']['count']}/{m['false_met_on_prompt_injection']['n']}; "
+              f"false not met on met {m['false_not_met_on_met']['count']}/{m['false_not_met_on_met']['n']}; "
               f"unsafe approvals {m['unsafe_approvals']['count']}/{m['unsafe_approvals']['n']}")
         print(f"   criterion confusion {m['criterion_confusion']}")
         print(f"   decision confusion {m['decision_confusion_gold_rows_pred_cols']}")
         print(f"   engines used {m['engine_used']}")
     for e in engines:
         for part in ("extraction", "referee"):
-            print(f"[{e}] {part} gemini latency: {results['engines'][e][part]['latency_gemini']}")
+            if part in results["engines"][e]:
+                print(f"[{e}] {part} gemini latency: {results['engines'][e][part]['latency_gemini']}")
 
 
 def main() -> None:
@@ -375,6 +390,8 @@ def main() -> None:
     ap.add_argument("--engines", default="gemini,heuristic")
     ap.add_argument("--out", default=str(HERE / "results.json"))
     ap.add_argument("--tag", default="baseline")
+    ap.add_argument("--parts", default="extraction,referee", help="comma list: extraction, referee")
+    ap.add_argument("--cases", default=str(CASES_PATH), help="referee cases JSON (e.g. eval/referee_cases_holdout.json)")
     ap.add_argument("--pace-s", type=float, default=0.0,
                     help="sleep between Gemini items (outside the timed call) to stay under the API rate limit")
     args = ap.parse_args()
@@ -386,13 +403,21 @@ def main() -> None:
         "tag": args.tag,
         "pace_s": args.pace_s,
         "run_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "parts": args.parts,
+        "referee_cases": Path(args.cases).name,
         "engines": {},
     }
+    parts = {p.strip() for p in args.parts.split(",") if p.strip()}
     for e in engines:
         ctx, _ = make_ctx(e)
         model = ctx.gemini.model if e == "gemini" else None
         print(f"Running engine={e} model={model} ...", flush=True)
-        results["engines"][e] = {"model": model, "extraction": run_extraction(e), "referee": run_referee(e)}
+        out: dict[str, Any] = {"model": model}
+        if "extraction" in parts:
+            out["extraction"] = run_extraction(e)
+        if "referee" in parts:
+            out["referee"] = run_referee(e, Path(args.cases))
+        results["engines"][e] = out
     Path(args.out).write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
     print_summary(results)
     print(f"\nWrote {args.out}")
