@@ -7,7 +7,7 @@ the store (`_assert_approved`).
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Optional, Any
 
 from app.deps import AppContext
 from app.models import Approval, Contract, Milestone, Verdict, utcnow
@@ -20,9 +20,12 @@ ACTOR = "payment_agent"
 
 
 class PaymentAgentError(Exception):
-    def __init__(self, message: str, status_code: int = 409) -> None:
+    def __init__(self, message: str, status_code: int = 409, code: Optional[str] = None,
+                 extra: Optional[dict[str, Any]] = None) -> None:
         super().__init__(message)
         self.status_code = status_code
+        self.code = code  # machine-readable reason the UI can act on (e.g. "paypal_order_not_approved")
+        self.extra = extra or {}
 
 
 class GuardrailViolation(PaymentAgentError):
@@ -69,9 +72,27 @@ def capture_funding(ctx: AppContext, contract: Contract, milestone: Milestone, o
     try:
         auth = ctx.paypal.authorize_order(order_id)
     except PayPalError as exc:
+        # The raw PayPal text (status, issue, debug_id) goes to the audit log for debugging;
+        # the person gets a plain sentence plus something they can do about it.
         audit.record(ctx.store, contract_id=contract.id, milestone_id=milestone.id, actor=ACTOR,
                      action="escrow.error", details={"operation": "authorize_order", "order_id": order_id, "error": str(exc)})
-        raise PaymentAgentError(str(exc), 502) from exc
+        raw = str(exc)
+        if "ORDER_NOT_APPROVED" in raw:
+            raise PaymentAgentError(
+                "PayPal hasn't received the buyer's approval for this payment yet. Open PayPal, log in as the "
+                "buyer and complete the payment, then come back here.",
+                409, code="paypal_order_not_approved",
+                extra={"order_id": order_id, "approve_url": ctx.paypal.approve_link(order_id)},
+            ) from exc
+        if "ORDER_EXPIRED" in raw or "RESOURCE_NOT_FOUND" in raw or "INVALID_RESOURCE_ID" in raw:
+            raise PaymentAgentError(
+                "This PayPal order has expired or no longer exists. Start a new one with Fund escrow.",
+                409, code="paypal_order_expired", extra={"order_id": order_id},
+            ) from exc
+        raise PaymentAgentError(
+            "PayPal couldn't secure the escrow right now. Nothing was charged; try again in a moment.",
+            502, code="paypal_error", extra={"order_id": order_id},
+        ) from exc
 
     updated = ctx.store.update_milestone(milestone.id, status="funded", escrow_authorization_id=auth.id)
     if contract.status == "draft":

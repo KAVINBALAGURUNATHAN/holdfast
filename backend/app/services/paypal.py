@@ -183,6 +183,11 @@ class PayPalService:
             raise PayPalError("PayPal order created without an approval link")
         return OrderResult(data["id"], approve_url, amount_usd, False)
 
+    def approve_link(self, order_id: str) -> str:
+        """Buyer-facing PayPal page for an order (sandbox or live, matching the API base)."""
+        web = "https://www.sandbox.paypal.com" if "sandbox" in self.base_url else "https://www.paypal.com"
+        return f"{web}/checkoutnow?token={order_id}"
+
     def authorize_order(self, order_id: str) -> EscrowResult:
         """After buyer approval: authorize the order. Returns the authorization id."""
         if not self.enabled or order_id.startswith("SIM-"):

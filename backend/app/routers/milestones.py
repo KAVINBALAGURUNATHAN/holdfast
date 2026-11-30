@@ -28,6 +28,8 @@ def _load(ctx: AppContext, milestone_id: str) -> tuple[Contract, Milestone]:
 
 
 def _http(exc: PaymentAgentError) -> HTTPException:
+    if getattr(exc, "code", None):
+        return HTTPException(exc.status_code, {"message": str(exc), "code": exc.code, **exc.extra})
     return HTTPException(exc.status_code, str(exc))
 
 

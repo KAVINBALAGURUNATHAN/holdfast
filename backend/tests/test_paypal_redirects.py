@@ -119,13 +119,42 @@ def test_paypal_network_error_becomes_paypal_error():
         pp.create_order(milestone_id="m1", description="d", amount_inr=100)
 
 
-def test_capture_funding_paypal_error_is_502_with_debug_id(client, ctx, seeded, monkeypatch):
+def test_capture_funding_unapproved_order_is_friendly_409_with_approve_link(client, ctx, seeded, monkeypatch):
+    """Buyer hasn't approved in PayPal yet: plain message + a link to approve; raw details go to the audit log."""
     m1 = seeded["milestones"][0]
     ctx.store.update_milestone(m1["id"], escrow_order_id="REALORDER1")
     monkeypatch.setattr(ctx, "paypal", _failing_paypal())
     r = client.post(f"/api/milestones/{m1['id']}/capture-funding", json={"order_id": "REALORDER1"})
+    assert r.status_code == 409
+    detail = r.json()["detail"]
+    assert detail["code"] == "paypal_order_not_approved"
+    assert detail["approve_url"].endswith("/checkoutnow?token=REALORDER1")
+    assert "HTTP" not in detail["message"] and "SECRET" not in str(detail)
+    assert ctx.store.get_milestone(m1["id"]).status == "pending"
+    errors = [e for e in client.get(f"/api/contracts/{seeded['id']}/audit").json() if e["action"] == "escrow.error"]
+    assert errors and "debug_id=dbg123" in errors[0]["details"]["error"]
+
+
+def _paypal_failing_with(issue: str, status: int):
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/oauth2/token":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+        return httpx.Response(status, headers={"PayPal-Debug-Id": "dbg999"},
+                              json={"name": "ERROR", "details": [{"issue": issue}]})
+
+    return PayPalService(make_settings(paypal_client_id="id-SECRETID", paypal_client_secret="pw-SECRETPW"),
+                         transport=httpx.MockTransport(handler))
+
+
+def test_capture_funding_other_paypal_failure_is_plain_502(client, ctx, seeded, monkeypatch):
+    m1 = seeded["milestones"][0]
+    ctx.store.update_milestone(m1["id"], escrow_order_id="REALORDER2")
+    monkeypatch.setattr(ctx, "paypal", _paypal_failing_with("INTERNAL_SERVICE_ERROR", 500))
+    r = client.post(f"/api/milestones/{m1['id']}/capture-funding", json={"order_id": "REALORDER2"})
     assert r.status_code == 502
-    assert "debug_id=dbg123" in r.json()["detail"] and "SECRET" not in r.json()["detail"]
+    detail = r.json()["detail"]
+    assert detail["code"] == "paypal_error" and "Nothing was charged" in detail["message"]
+    assert "SECRET" not in str(detail)
     assert ctx.store.get_milestone(m1["id"]).status == "pending"
 
 

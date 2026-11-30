@@ -116,10 +116,16 @@ export interface FundResponse {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** Machine-readable reason from the API (e.g. "paypal_order_not_approved"), when it sends one. */
+  code?: string;
+  /** Extra fields the API attached to the error (e.g. approve_url). */
+  data: Record<string, unknown>;
+  constructor(status: number, message: string, code?: string, data: Record<string, unknown> = {}) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
+    this.data = data;
   }
 }
 
@@ -135,6 +141,9 @@ function errorMessage(body: unknown, fallback: string): string {
   if (body && typeof body === "object" && "detail" in body) {
     const detail = (body as { detail: unknown }).detail;
     if (typeof detail === "string") return detail;
+    if (detail && typeof detail === "object" && "message" in detail) {
+      return String((detail as { message: unknown }).message);
+    }
     if (Array.isArray(detail)) {
       // FastAPI validation errors
       return detail
@@ -162,7 +171,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!res.ok) {
-    throw new ApiError(res.status, errorMessage(body, `Request failed (${res.status} ${res.statusText})`));
+    const detail =
+      body && typeof body === "object" && "detail" in body ? (body as { detail: unknown }).detail : null;
+    const structured =
+      detail && typeof detail === "object" && !Array.isArray(detail) ? (detail as Record<string, unknown>) : null;
+    throw new ApiError(
+      res.status,
+      errorMessage(body, `Request failed (${res.status} ${res.statusText})`),
+      structured && typeof structured.code === "string" ? structured.code : undefined,
+      structured ?? {},
+    );
   }
   return body as T;
 }

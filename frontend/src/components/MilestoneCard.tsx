@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   api,
+  ApiError,
   formatDate,
   formatDateTime,
   isGoneError,
@@ -47,6 +48,8 @@ function isOverdue(m: Milestone): boolean {
 
 export default function MilestoneCard({ milestone: m, currency, approvals, reviewer, onChanged }: Props) {
   const [error, setError] = useState<string | null>(null);
+  /** Friendly, actionable PayPal state (e.g. buyer hasn't approved yet) — shown calmly, not as an error. */
+  const [paypalNotice, setPaypalNotice] = useState<{ text: string; url?: string } | null>(null);
   // Set when the server answers 404 for this milestone (in-memory backend restarted since page load).
   const [gone, setGone] = useState(false);
   const [busy, setBusy] = useState<"fund" | "capture" | "submit" | null>(null);
@@ -102,6 +105,7 @@ export default function MilestoneCard({ milestone: m, currency, approvals, revie
   const fund = async () => {
     setBusy("fund");
     setError(null);
+    setPaypalNotice(null);
     try {
       const res = await api.fundMilestone(m.id);
       if (/^https?:\/\//i.test(res.approve_url ?? "") && !isSimulatedOrder(res.order_id)) {
@@ -124,12 +128,18 @@ export default function MilestoneCard({ milestone: m, currency, approvals, revie
     if (!awaitingOrder) return;
     setBusy("capture");
     setError(null);
+    setPaypalNotice(null);
     try {
       await api.captureFunding(m.id, awaitingOrder);
       setPaypal(null);
       onChanged();
     } catch (e) {
-      fail(e);
+      if (e instanceof ApiError && e.code === "paypal_order_not_approved") {
+        const url = typeof e.data.approve_url === "string" ? e.data.approve_url : undefined;
+        setPaypalNotice({ text: e.message, url });
+      } else {
+        fail(e);
+      }
     } finally {
       setBusy(null);
     }
@@ -287,17 +297,33 @@ export default function MilestoneCard({ milestone: m, currency, approvals, revie
               PayPal returns you to HoldFast and the escrow is funded automatically. If that tab was closed, confirm
               below to authorize the escrow hold.
             </p>
+            {paypalNotice && (
+              <div role="status" className="mt-3 rounded-lg border border-gold-100 bg-gold-50 px-3 py-2.5 text-sm text-gold-700">
+                <p className="font-medium">Waiting for the buyer's approval</p>
+                <p className="mt-0.5">{paypalNotice.text}</p>
+              </div>
+            )}
             <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-              <button type="button" className="btn-primary" disabled={busy !== null} onClick={() => void capture()}>
+              {(paypalNotice?.url ?? paypal?.url) && (
+                <a
+                  href={paypalNotice?.url ?? paypal?.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className={paypalNotice ? "btn-primary" : "btn-secondary"}
+                >
+                  <IconExternal />
+                  {paypalNotice ? "Open PayPal to approve" : "Open PayPal again"}
+                </a>
+              )}
+              <button
+                type="button"
+                className={paypalNotice ? "btn-secondary" : "btn-primary"}
+                disabled={busy !== null}
+                onClick={() => void capture()}
+              >
                 {busy === "capture" && <Spinner />}
                 I've approved in PayPal
               </button>
-              {paypal?.url && (
-                <a href={paypal.url} target="_blank" rel="noopener noreferrer" className="btn-secondary">
-                  <IconExternal />
-                  Open PayPal again
-                </a>
-              )}
               <button type="button" className="btn-ghost" disabled={busy !== null} onClick={() => void fund()}>
                 Start a new order
               </button>
